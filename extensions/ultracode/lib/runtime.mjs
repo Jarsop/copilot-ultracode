@@ -1,4 +1,5 @@
 import { BUNDLED_WORKFLOW_DEFINITIONS } from "./bundled-workflows.mjs";
+import { createUltracodeCanvasController } from "./canvas.mjs";
 import { createUltracodeCommands } from "./commands.mjs";
 import { hasUltracodeKeyword } from "./keyword-trigger.mjs";
 import { buildUltracodeContext } from "./prompt-guidance.mjs";
@@ -8,11 +9,12 @@ import { createUltracodeTools } from "./tools.mjs";
 
 /**
  * Assemble and start the Ultracode extension runtime against a Copilot SDK
- * surface (`joinSession`, optional `defineWorkflow`).
+ * surface (`joinSession`, optional `defineWorkflow`, optional `createCanvas`).
  *
  * Uses legacy top-level `joinSession({ tools, commands, hooks, workflows })`
  * keys which Copilot SDK 1.0.115-7 automatically migrates while preserving
- * compatibility with older CLIs (such as 1.0.109).
+ * compatibility with older CLIs (such as 1.0.109), and conditionally attaches
+ * `canvases` when `sdk.createCanvas` is available.
  */
 export async function startUltracodeExtension({
   sdk,
@@ -73,7 +75,16 @@ export async function startUltracodeExtension({
   }
 
   let sessionRef = null;
+  let unsubscribeRunUpdates = null;
   const getSession = () => sessionRef;
+
+  const canvasController = createUltracodeCanvasController({
+    sdk,
+    getSession,
+    state,
+    workflowRegistry,
+    dynamicWorkflowsAvailable,
+  });
 
   const commands = createUltracodeCommands({
     getSession,
@@ -81,6 +92,9 @@ export async function startUltracodeExtension({
     workflowRegistry,
     dynamicWorkflowsAvailable,
     savedDiscovery: { ...savedDiscovery, warnings: registrationWarnings },
+    onOutput: async ({ view, runId, message }) => {
+      await canvasController.openPanel({ view, runId, message });
+    },
   });
 
   const tools = createUltracodeTools({
@@ -136,6 +150,17 @@ export async function startUltracodeExtension({
         }),
       };
     },
+    onSessionEnd: async () => {
+      if (typeof unsubscribeRunUpdates === "function") {
+        try {
+          unsubscribeRunUpdates();
+        } catch {
+          // Ignore unsubscribe errors during teardown.
+        }
+        unsubscribeRunUpdates = null;
+      }
+      await canvasController.closeAll().catch(() => {});
+    },
   };
 
   const joinConfig = {
@@ -148,7 +173,22 @@ export async function startUltracodeExtension({
     joinConfig.workflows = workflowHandles;
   }
 
+  if (canvasController.canvas) {
+    joinConfig.canvases = {
+      definitions: [canvasController.canvas],
+    };
+  }
+
   sessionRef = await sdk.joinSession(joinConfig);
+
+  if (typeof sessionRef?.on === "function") {
+    const unsub = sessionRef.on("workflow.run_updated", () => {
+      canvasController.broadcastUpdate();
+    });
+    if (typeof unsub === "function") {
+      unsubscribeRunUpdates = unsub;
+    }
+  }
 
   if (registrationWarnings.length > 0 && typeof sessionRef?.log === "function") {
     const summary = registrationWarnings
@@ -167,6 +207,7 @@ export async function startUltracodeExtension({
     state,
     workflowRegistry,
     workflowHandles,
+    canvasController,
     commands,
     tools,
     hooks,

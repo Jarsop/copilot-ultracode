@@ -178,7 +178,22 @@ export function createUltracodeCommands({
   workflowRegistry,
   dynamicWorkflowsAvailable,
   savedDiscovery,
+  onOutput,
 }) {
+  async function emitOutput(session, { command, message, options, view, runId, openCanvas = true }) {
+    await safeLog(session, message, options);
+    const level = options?.level || "info";
+    if (typeof state?.recordNotice === "function") {
+      state.recordNotice({ command, message, level });
+    }
+    if (runId && typeof state?.setSelectedRunId === "function") {
+      state.setSelectedRunId(runId);
+    }
+    if (openCanvas && typeof onOutput === "function") {
+      await onOutput({ command, message, level, view, runId });
+    }
+  }
+
   const ultracodeCommand = {
     name: "ultracode",
     description:
@@ -190,25 +205,32 @@ export function createUltracodeCommands({
 
       if (!rawArgs) {
         const snap = state.toggle();
-        await safeLog(
-          session,
-          `Ultracode mode is now ${snap.enabled ? "ON" : "OFF"} for this session (effort unchanged).`
-        );
+        await emitOutput(session, {
+          command: "/ultracode",
+          message: `Ultracode mode is now ${snap.enabled ? "ON" : "OFF"} for this session (effort unchanged).`,
+          view: "overview",
+        });
         return;
       }
 
       if (lower === "on") {
         state.setEnabled(true);
-        await safeLog(
-          session,
-          "Ultracode mode is now ON for this session (session-only; reasoning effort unchanged)."
-        );
+        await emitOutput(session, {
+          command: "/ultracode on",
+          message:
+            "Ultracode mode is now ON for this session (session-only; reasoning effort unchanged).",
+          view: "overview",
+        });
         return;
       }
 
       if (lower === "off") {
         state.setEnabled(false);
-        await safeLog(session, "Ultracode mode is now OFF for this session.");
+        await emitOutput(session, {
+          command: "/ultracode off",
+          message: "Ultracode mode is now OFF for this session.",
+          view: "overview",
+        });
         return;
       }
 
@@ -216,16 +238,18 @@ export function createUltracodeCommands({
         state.setEnabled(true, { reasoningEffort: "xhigh" });
         const effortResult = await applyXhighReasoningEffort(session);
         if (effortResult.applied) {
-          await safeLog(
-            session,
-            `Ultracode mode is now ON with reasoningEffort="xhigh" on model ${effortResult.modelId} (session-only).`
-          );
+          await emitOutput(session, {
+            command: "/ultracode xhigh",
+            message: `Ultracode mode is now ON with reasoningEffort="xhigh" on model ${effortResult.modelId} (session-only).`,
+            view: "overview",
+          });
         } else {
-          await safeLog(
-            session,
-            `Ultracode mode is now ON (session-only), but could not apply reasoningEffort="xhigh": ${effortResult.reason}`,
-            { level: "warning" }
-          );
+          await emitOutput(session, {
+            command: "/ultracode xhigh",
+            message: `Ultracode mode is now ON (session-only), but could not apply reasoningEffort="xhigh": ${effortResult.reason}`,
+            options: { level: "warning" },
+            view: "overview",
+          });
         }
         return;
       }
@@ -260,13 +284,22 @@ export function createUltracodeCommands({
           `Saved workflows (${savedNames.length}): ${savedNames.join(", ") || "none"}`,
           `Activations this session: keyword=${snap.activations.keyword}, session=${snap.activations.session}, task=${snap.activations.task}`,
         ];
-        await safeLog(session, lines.join("\n"));
+        await emitOutput(session, {
+          command: "/ultracode status",
+          message: lines.join("\n"),
+          view: "overview",
+        });
         return;
       }
 
       // Any other argument is treated as a one-shot Ultracode task.
       state.armNextTurn();
-      await safeLog(session, `Dispatching Ultracode task: ${rawArgs}`, { ephemeral: true });
+      await emitOutput(session, {
+        command: "/ultracode",
+        message: `Dispatching Ultracode task: ${rawArgs}`,
+        options: { ephemeral: true },
+        openCanvas: false,
+      });
       if (session && typeof session.send === "function") {
         await session.send({ prompt: rawArgs });
       }
@@ -285,9 +318,9 @@ export function createUltracodeCommands({
       const restRaw = rawArgs.slice(subcommandRaw.length).trim();
 
       if (subcommand === "help") {
-        await safeLog(
-          session,
-          [
+        await emitOutput(session, {
+          command: "/workflows help",
+          message: [
             "Usage: /workflows <subcommand>",
             "  list                     List bundled and saved workflows",
             "  runs [limit]             List recent Dynamic Workflow runs in this session",
@@ -296,8 +329,9 @@ export function createUltracodeCommands({
             "  resume <runId>           Resume a paused/halted/errored workflow run",
             "  cancel <runId>           Cancel a workflow run",
             "  run <name> [args]        Start a registered workflow with JSON or text args",
-          ].join("\n")
-        );
+          ].join("\n"),
+          view: "workflows",
+        });
         return;
       }
 
@@ -314,17 +348,22 @@ export function createUltracodeCommands({
             lines.push(`  ! [${warn.scope}] ${warn.path}: ${warn.reason}`);
           }
         }
-        await safeLog(session, lines.join("\n"));
+        await emitOutput(session, {
+          command: "/workflows list",
+          message: lines.join("\n"),
+          view: "workflows",
+        });
         return;
       }
 
       const wfApi = session?.workflow;
       if (!wfApi) {
-        await safeLog(
-          session,
-          `Cannot execute "/workflows ${subcommand}": Dynamic Workflows (\`session.workflow\`) are not available in this Copilot CLI runtime.`,
-          { level: "warning" }
-        );
+        await emitOutput(session, {
+          command: `/workflows ${subcommand}`,
+          message: `Cannot execute "/workflows ${subcommand}": Dynamic Workflows (\`session.workflow\`) are not available in this Copilot CLI runtime.`,
+          options: { level: "warning" },
+          view: "runs",
+        });
         return;
       }
 
@@ -341,12 +380,17 @@ export function createUltracodeCommands({
           }
 
           if (runs.length === 0) {
-            await safeLog(session, "No Dynamic Workflow runs recorded in this session.");
+            await emitOutput(session, {
+              command: "/workflows runs",
+              message: "No Dynamic Workflow runs recorded in this session.",
+              view: "runs",
+            });
           } else {
-            await safeLog(
-              session,
-              [`Workflow runs (${runs.length}):`, ...runs.map(formatRunSummaryLine)].join("\n")
-            );
+            await emitOutput(session, {
+              command: "/workflows runs",
+              message: [`Workflow runs (${runs.length}):`, ...runs.map(formatRunSummaryLine)].join("\n"),
+              view: "runs",
+            });
           }
           return;
         }
@@ -354,67 +398,101 @@ export function createUltracodeCommands({
         if (subcommand === "inspect") {
           const runId = restTokens[0];
           if (!runId) {
-            await safeLog(session, "Usage: /workflows inspect <runId>", { level: "warning" });
+            await emitOutput(session, {
+              command: "/workflows inspect",
+              message: "Usage: /workflows inspect <runId>",
+              options: { level: "warning" },
+              view: "runs",
+            });
             return;
           }
           const detail =
             typeof wfApi.getRunDetail === "function"
               ? await wfApi.getRunDetail(runId)
               : await wfApi.getRun(runId);
-          await safeLog(session, formatRunDetail(detail));
+          await emitOutput(session, {
+            command: `/workflows inspect ${runId}`,
+            message: formatRunDetail(detail),
+            view: "runs",
+            runId,
+          });
           return;
         }
 
         if (subcommand === "pause") {
           const runId = restTokens[0];
           if (!runId) {
-            await safeLog(session, "Usage: /workflows pause <runId>", { level: "warning" });
+            await emitOutput(session, {
+              command: "/workflows pause",
+              message: "Usage: /workflows pause <runId>",
+              options: { level: "warning" },
+              view: "runs",
+            });
             return;
           }
           const envelope = await wfApi.pause(runId);
-          await safeLog(
-            session,
-            `Paused workflow run ${envelope?.runId || runId} (status: ${envelope?.status || "paused"}).`
-          );
+          await emitOutput(session, {
+            command: `/workflows pause ${runId}`,
+            message: `Paused workflow run ${envelope?.runId || runId} (status: ${envelope?.status || "paused"}).`,
+            view: "runs",
+            runId: envelope?.runId || runId,
+          });
           return;
         }
 
         if (subcommand === "resume") {
           const runId = restTokens[0];
           if (!runId) {
-            await safeLog(session, "Usage: /workflows resume <runId>", { level: "warning" });
+            await emitOutput(session, {
+              command: "/workflows resume",
+              message: "Usage: /workflows resume <runId>",
+              options: { level: "warning" },
+              view: "runs",
+            });
             return;
           }
           const envelope = await wfApi.resume(runId, {
             notifyOnComplete: true,
             logPhaseNames: true,
           });
-          await safeLog(
-            session,
-            `Resumed workflow run ${envelope?.runId || runId} (status: ${envelope?.status || "running"}).`
-          );
+          await emitOutput(session, {
+            command: `/workflows resume ${runId}`,
+            message: `Resumed workflow run ${envelope?.runId || runId} (status: ${envelope?.status || "running"}).`,
+            view: "runs",
+            runId: envelope?.runId || runId,
+          });
           return;
         }
 
         if (subcommand === "cancel") {
           const runId = restTokens[0];
           if (!runId) {
-            await safeLog(session, "Usage: /workflows cancel <runId>", { level: "warning" });
+            await emitOutput(session, {
+              command: "/workflows cancel",
+              message: "Usage: /workflows cancel <runId>",
+              options: { level: "warning" },
+              view: "runs",
+            });
             return;
           }
           const envelope = await wfApi.cancel(runId);
-          await safeLog(
-            session,
-            `Cancelled workflow run ${envelope?.runId || runId} (status: ${envelope?.status || "cancelled"}).`
-          );
+          await emitOutput(session, {
+            command: `/workflows cancel ${runId}`,
+            message: `Cancelled workflow run ${envelope?.runId || runId} (status: ${envelope?.status || "cancelled"}).`,
+            view: "runs",
+            runId: envelope?.runId || runId,
+          });
           return;
         }
 
         if (subcommand === "run") {
           const workflowName = restTokens[0];
           if (!workflowName) {
-            await safeLog(session, "Usage: /workflows run <name> [json-or-text-args]", {
-              level: "warning",
+            await emitOutput(session, {
+              command: "/workflows run",
+              message: "Usage: /workflows run <name> [json-or-text-args]",
+              options: { level: "warning" },
+              view: "workflows",
             });
             return;
           }
@@ -422,24 +500,28 @@ export function createUltracodeCommands({
           const entry = workflowRegistry.get(workflowName);
           const parsedArgs = parseWorkflowCommandArgs(argStr, entry?.definition?.meta?.argsSchema);
           const envelope = await startOrRunWorkflow(session, workflowName, parsedArgs);
-          await safeLog(
-            session,
-            `Started workflow "${workflowName}" (runId: ${envelope?.runId || "unknown"}, status: ${envelope?.status || "running"}).`
-          );
+          await emitOutput(session, {
+            command: `/workflows run ${workflowName}`,
+            message: `Started workflow "${workflowName}" (runId: ${envelope?.runId || "unknown"}, status: ${envelope?.status || "running"}).`,
+            view: "runs",
+            runId: envelope?.runId,
+          });
           return;
         }
 
-        await safeLog(
-          session,
-          `Unknown /workflows subcommand "${subcommand}". Run "/workflows help" for usage.`,
-          { level: "warning" }
-        );
+        await emitOutput(session, {
+          command: `/workflows ${subcommand}`,
+          message: `Unknown /workflows subcommand "${subcommand}". Run "/workflows help" for usage.`,
+          options: { level: "warning" },
+          view: "workflows",
+        });
       } catch (err) {
-        await safeLog(
-          session,
-          `/workflows ${subcommand} failed: ${err instanceof Error ? err.message : String(err)}`,
-          { level: "error" }
-        );
+        await emitOutput(session, {
+          command: `/workflows ${subcommand}`,
+          message: `/workflows ${subcommand} failed: ${err instanceof Error ? err.message : String(err)}`,
+          options: { level: "error" },
+          view: "runs",
+        });
       }
     },
   };
@@ -451,7 +533,12 @@ export function createUltracodeCommands({
       const session = getSession();
       const rawArgs = typeof context?.args === "string" ? context.args.trim() : "";
       if (!rawArgs) {
-        await safeLog(session, "Usage: /deep-research <question>", { level: "warning" });
+        await emitOutput(session, {
+          command: "/deep-research",
+          message: "Usage: /deep-research <question>",
+          options: { level: "warning" },
+          view: "workflows",
+        });
         return;
       }
 
@@ -459,16 +546,19 @@ export function createUltracodeCommands({
         const entry = workflowRegistry.get("deep-research");
         const parsedArgs = parseWorkflowCommandArgs(rawArgs, entry?.definition?.meta?.argsSchema);
         const envelope = await startOrRunWorkflow(session, "deep-research", parsedArgs);
-        await safeLog(
-          session,
-          `Started deep-research (runId: ${envelope?.runId || "unknown"}, status: ${envelope?.status || "running"}).`
-        );
+        await emitOutput(session, {
+          command: "/deep-research",
+          message: `Started deep-research (runId: ${envelope?.runId || "unknown"}, status: ${envelope?.status || "running"}).`,
+          view: "runs",
+          runId: envelope?.runId,
+        });
       } catch (err) {
-        await safeLog(
-          session,
-          `/deep-research failed: ${err instanceof Error ? err.message : String(err)}`,
-          { level: "error" }
-        );
+        await emitOutput(session, {
+          command: "/deep-research",
+          message: `/deep-research failed: ${err instanceof Error ? err.message : String(err)}`,
+          options: { level: "error" },
+          view: "runs",
+        });
       }
     },
   };
@@ -497,16 +587,19 @@ export function createUltracodeCommands({
             entry.definition.meta.argsSchema
           );
           const envelope = await startOrRunWorkflow(session, entry.name, parsedArgs);
-          await safeLog(
-            session,
-            `Started saved workflow "${entry.name}" (runId: ${envelope?.runId || "unknown"}, status: ${envelope?.status || "running"}).`
-          );
+          await emitOutput(session, {
+            command: `/${entry.name}`,
+            message: `Started saved workflow "${entry.name}" (runId: ${envelope?.runId || "unknown"}, status: ${envelope?.status || "running"}).`,
+            view: "runs",
+            runId: envelope?.runId,
+          });
         } catch (err) {
-          await safeLog(
-            session,
-            `/${entry.name} failed: ${err instanceof Error ? err.message : String(err)}`,
-            { level: "error" }
-          );
+          await emitOutput(session, {
+            command: `/${entry.name}`,
+            message: `/${entry.name} failed: ${err instanceof Error ? err.message : String(err)}`,
+            options: { level: "error" },
+            view: "runs",
+          });
         }
       },
     });

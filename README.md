@@ -2,7 +2,7 @@
 
 A native port of Claude Code's **Ultracode** mode for **GitHub Copilot CLI** and **GitHub Copilot Desktop**.
 
-Built with zero external runtime dependencies (pure Node.js ES modules + `@microsoft/copilot-sdk/extension`) on top of Copilot's native **Dynamic Workflows** (`defineWorkflow`), eager extension hooks, slash commands, agent tools, and skills.
+Built with zero external runtime dependencies (pure Node.js ES modules + `@microsoft/copilot-sdk/extension`) on top of Copilot's native **Dynamic Workflows** (`defineWorkflow`), interactive **Canvases** (`createCanvas`), eager extension hooks, slash commands, agent tools, and skills.
 
 ## Features
 
@@ -36,7 +36,16 @@ Built with zero external runtime dependencies (pure Node.js ES modules + `@micro
    - `parallel-review` — reviews target/changed files concurrently via `ctx.parallel`, then merges and ranks findings into one concise report.
    - `fix-until-green` — runs a verification command via an agent, diagnoses & applies minimal fixes, and iterates until checks pass or 2 consecutive rounds make no progress.
 
-5. **Ultracode skill (`skills/ultracode/`)**:
+5. **Copilot Desktop Canvas dashboard (`ultracode`, `extensions/ultracode/lib/canvas.mjs`)**:
+   - Opens automatically in Copilot Desktop on slash commands (`/ultracode`, `/workflows`, `/deep-research`, `/<saved>`) to provide immediate visual feedback—since Copilot Desktop does not display `session.info` logs in the chat timeline—while continuing to emit `session.log()` for Copilot CLI's terminal timeline.
+   - Displays:
+     - Live Ultracode mode badge (`ON`/`OFF` + `xhigh`) with interactive **Toggle ON/OFF**, **Enable xhigh**, and **Refresh** buttons.
+     - Latest slash-command output and recent command history.
+     - Registered bundled and saved workflows with inline **Run** forms.
+     - Live Dynamic Workflow runs with **Inspect**, **Pause**, **Resume**, and **Cancel** controls updated via Server-Sent Events (SSE).
+   - Exposes `get_state`, `set_mode`, and `refresh` canvas actions and degrades cleanly on runtimes without Canvas support.
+
+6. **Ultracode skill (`skills/ultracode/`)**:
    - Teaches Copilot the Ultracode orchestration discipline and Copilot's exact Dynamic Workflows API (`dynamic_workflows_manage`, `run_dynamic_workflow`, `defineWorkflow`, unique `label` memoization rules, `null` guards, `ctx.pipeline` vs `ctx.parallel`, `WorkflowJsonSchema` subset rules).
 
 ## Installation
@@ -66,8 +75,8 @@ node scripts/uninstall.mjs
 
 ## Runtime compatibility (Copilot CLI 1.0.109 vs Desktop 1.0.115-7+)
 
-- Uses legacy top-level `joinSession({ tools, commands, hooks, workflows })` options, which Copilot SDK 1.0.115-7 automatically migrates while remaining compatible with older CLIs (such as 1.0.109).
-- Dynamically checks for `defineWorkflow` and `session.workflow` at runtime: on Copilot CLI / Desktop builds with Dynamic Workflows (e.g. 1.0.115-7), all bundled and saved workflows register natively; on older CLI versions without Dynamic Workflows, the keyword hook, `/ultracode` toggle, saved-workflow CRUD tools, and skill continue working cleanly without crashing.
+- Uses legacy top-level `joinSession({ tools, commands, hooks, workflows, canvases })` options, which Copilot SDK 1.0.115-7 automatically migrates while remaining compatible with older CLIs (such as 1.0.109).
+- Dynamically checks for `defineWorkflow`, `session.workflow`, and `createCanvas` / `session.rpc.canvas.open` at runtime: on Copilot Desktop / CLI builds with Dynamic Workflows and Canvases (e.g. 1.0.115-7), bundled and saved workflows plus the `ultracode` Canvas dashboard register natively; on CLI or older runtimes without Canvas or Dynamic Workflows support, slash commands continue emitting `session.log()` and the keyword hook, `/ultracode` toggle, saved-workflow CRUD tools, and skill work cleanly without crashing.
 - Intentionally omits `extension.json` so the extension starts eagerly and `onUserPromptSubmitted` hooks plus pre-registered Dynamic Workflows are active from turn 1.
 
 ## Testing

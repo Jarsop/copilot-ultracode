@@ -293,6 +293,15 @@ export function createUltracodeTools({
           effortOutcome = await applyXhighReasoningEffort(session);
         }
 
+        if (typeof state?.recordNotice === "function") {
+          const msg = args.enabled
+            ? requestXhigh
+              ? `Ultracode mode set to ON (xhigh) via tool.`
+              : `Ultracode mode set to ON via tool.`
+            : `Ultracode mode set to OFF via tool.`;
+          state.recordNotice({ command: "ultracode_set_mode", message: msg, level: "info" });
+        }
+
         return ok({
           ...snap,
           sessionOnly: true,
