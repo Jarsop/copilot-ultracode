@@ -500,38 +500,44 @@ test("startUltracodeExtension wires slash commands to canvas.open, skips canvas 
 
   const cmdByName = new Map(runtime.commands.map((c) => [c.name, c]));
 
-  // /ultracode
+  // Bare /ultracode opens the UI without toggling state
   await cmdByName.get("ultracode").handler({ args: "" });
-  assert.equal(runtime.state.enabled, true);
-  assert.match(runtime.state.snapshot().lastNotice.message, /Ultracode mode is now ON/);
+  assert.equal(runtime.state.enabled, false);
+  assert.match(runtime.state.snapshot().lastNotice.message, /Ultracode mode is currently OFF/);
   assert.equal(session.canvasOpenCalls.at(-1).canvasId, ULTRACODE_CANVAS_ID);
   assert.equal(session.canvasOpenCalls.at(-1).instanceId, ULTRACODE_CANVAS_INSTANCE_ID);
   assert.equal(session.canvasOpenCalls.at(-1).input.view, "overview");
 
+  // /ultracode on enables session mode and opens/focuses the UI
+  await cmdByName.get("ultracode").handler({ args: "on" });
+  assert.equal(runtime.state.enabled, true);
+  assert.match(runtime.state.snapshot().lastNotice.message, /Ultracode mode is now ON/);
+  assert.equal(session.canvasOpenCalls.length, 2);
+
   // /ultracode status
   await cmdByName.get("ultracode").handler({ args: "status" });
   assert.match(runtime.state.snapshot().lastNotice.message, /Ultracode status: ON/);
-  assert.equal(session.canvasOpenCalls.length, 2);
+  assert.equal(session.canvasOpenCalls.length, 3);
   assert.equal(session.canvasOpenCalls.at(-1).input.view, "overview");
 
   // /workflows list
   await cmdByName.get("workflows").handler({ args: "list" });
   assert.match(runtime.state.snapshot().lastNotice.message, /Registered Ultracode workflows/);
-  assert.equal(session.canvasOpenCalls.length, 3);
+  assert.equal(session.canvasOpenCalls.length, 4);
   assert.equal(session.canvasOpenCalls.at(-1).input.view, "workflows");
 
   // /workflows inspect run-42
   await cmdByName.get("workflows").handler({ args: "inspect run-42" });
   assert.equal(runtime.state.selectedRunId, "run-42");
   assert.match(runtime.state.snapshot().lastNotice.message, /Workflow run: run-42/);
-  assert.equal(session.canvasOpenCalls.length, 4);
+  assert.equal(session.canvasOpenCalls.length, 5);
   assert.equal(session.canvasOpenCalls.at(-1).input.view, "runs");
   assert.equal(session.canvasOpenCalls.at(-1).input.runId, "run-42");
 
   // /deep-research <question>
   await cmdByName.get("deep-research").handler({ args: "How does HTTP/3 handle loss recovery?" });
   assert.match(runtime.state.snapshot().lastNotice.message, /Started deep-research/);
-  assert.equal(session.canvasOpenCalls.length, 5);
+  assert.equal(session.canvasOpenCalls.length, 6);
   assert.equal(session.canvasOpenCalls.at(-1).input.view, "runs");
   assert.equal(session.canvasOpenCalls.at(-1).input.runId, "run-42");
 

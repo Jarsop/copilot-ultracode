@@ -11,7 +11,7 @@ Ultracode brings Claude Code's structured multi-agent orchestration discipline t
 
 Ultracode activates when:
 - The user includes the standalone word `ultracode` in a prompt (one-shot turn activation),
-- The user enables session-wide mode with `/ultracode` / `/ultracode on` / `/ultracode xhigh` or dispatches `/ultracode <task>`,
+- The user enables session-wide mode with `/ultracode on` / `/ultracode xhigh` or dispatches `/ultracode <task>` (bare `/ultracode` opens the UI without toggling mode),
 - The user invokes `/workflows`, `/deep-research`, or a saved `/<workflow-name>` command, or
 - The user explicitly asks to orchestrate multi-agent research, security/code audits, parallel reviews, or iterative fix loops.
 

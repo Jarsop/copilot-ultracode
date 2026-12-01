@@ -197,17 +197,17 @@ export function createUltracodeCommands({
   const ultracodeCommand = {
     name: "ultracode",
     description:
-      "Toggle session Ultracode mode or dispatch a task: /ultracode [on|off|status|xhigh|<task>]",
+      "Open the Ultracode UI or control session mode: /ultracode [on|off|status|xhigh|<task>]",
     handler: async (context) => {
       const session = getSession();
       const rawArgs = typeof context?.args === "string" ? context.args.trim() : "";
       const lower = rawArgs.toLowerCase();
 
       if (!rawArgs) {
-        const snap = state.toggle();
+        const snap = state.snapshot();
         await emitOutput(session, {
           command: "/ultracode",
-          message: `Ultracode mode is now ${snap.enabled ? "ON" : "OFF"} for this session (effort unchanged).`,
+          message: `Ultracode mode is currently ${snap.enabled ? "ON" : "OFF"} for this session. Use /ultracode on or /ultracode off to change mode.`,
           view: "overview",
         });
         return;

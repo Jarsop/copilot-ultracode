@@ -11,8 +11,8 @@ Built with zero external runtime dependencies (pure Node.js ES modules + `@micro
    - Ignores `` `ultracode` `` in inline backticks, fenced code blocks (```` ``` ```` / `~~~`), slash commands (`/ultracode ...`), and compound identifiers (`copilot-ultracode`, `ultracode_status`, `skills/ultracode`).
    - Activates Ultracode orchestration guidance for that turn without mutating persistent session defaults.
 
-2. **Session toggle (`/ultracode`)**:
-   - `/ultracode` — toggle session-wide Ultracode mode on/off (in-memory, session-only).
+2. **Session control (`/ultracode`)**:
+   - `/ultracode` — open the Ultracode UI (Copilot Desktop Canvas / CLI status) without changing ON/OFF state.
    - `/ultracode on` — enable session-wide Ultracode mode, leaving reasoning effort unchanged (matching Claude Code v2.1.284+).
    - `/ultracode off` — disable session-wide Ultracode mode.
    - `/ultracode status` — inspect mode, model/reasoning effort, Dynamic Workflows availability, and registered workflows.

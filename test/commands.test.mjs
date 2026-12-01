@@ -104,7 +104,7 @@ test("parseWorkflowCommandArgs handles empty, JSON object, required string mappi
   assert.throws(() => parseWorkflowCommandArgs("{bad json", schema), /Invalid JSON/);
 });
 
-test("/ultracode supports toggle, on, off, xhigh, status, and one-shot task dispatch", async () => {
+test("/ultracode opens UI without toggling when bare, and supports on, off, xhigh, status, and one-shot task dispatch", async () => {
   const session = createMockSession();
   const state = createUltracodeState();
   const commands = createUltracodeCommands({
@@ -117,20 +117,22 @@ test("/ultracode supports toggle, on, off, xhigh, status, and one-shot task disp
   const ultracode = commands.find((c) => c.name === "ultracode");
   assert.ok(ultracode);
 
-  // Toggle on
-  await ultracode.handler({ args: "" });
-  assert.equal(state.enabled, true);
-  assert.equal(session.setModelCalls.length, 0);
-
-  // Toggle off
+  // Bare /ultracode does NOT toggle state; it only displays current state / UI
   await ultracode.handler({ args: "" });
   assert.equal(state.enabled, false);
+  assert.equal(session.setModelCalls.length, 0);
+  assert.match(session.logs.at(-1).message, /Ultracode mode is currently OFF/);
 
-  // Explicit `on` leaves reasoning effort unchanged
+  // Explicit `on` enables Ultracode and leaves reasoning effort unchanged
   await ultracode.handler({ args: "on" });
   assert.equal(state.enabled, true);
   assert.equal(state.reasoningEffortRequested, null);
   assert.equal(session.setModelCalls.length, 0);
+
+  // Bare /ultracode while ON still leaves state ON
+  await ultracode.handler({ args: "" });
+  assert.equal(state.enabled, true);
+  assert.match(session.logs.at(-1).message, /Ultracode mode is currently ON/);
 
   // Explicit `xhigh` enables Ultracode AND calls session.setModel with reasoningEffort: "xhigh"
   await ultracode.handler({ args: "xhigh" });
