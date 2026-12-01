@@ -1,0 +1,7 @@
+{
+  "name": "copilot-ultracode",
+  "version": "1.0.0",
+  "description": "Port of Claude Code's Ultracode mode for GitHub Copilot CLI and Desktop: Dynamic Workflows orchestration, ultracode keyword trigger, /ultracode session toggle, reusable saved workflows, bundled multi-agent workflows, and the ultracode skill.",
+  "extensions": "extensions/",
+  "skills": ["./skills/ultracode"]
+}

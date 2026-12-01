@@ -1,0 +1,24 @@
+{
+  "name": "copilot-ultracode",
+  "version": "1.0.0",
+  "description": "Port of Claude Code's Ultracode mode for GitHub Copilot CLI and Desktop",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "install:local": "node scripts/install.mjs",
+    "uninstall:local": "node scripts/uninstall.mjs"
+  },
+  "keywords": [
+    "copilot",
+    "copilot-cli",
+    "copilot-desktop",
+    "copilot-plugin",
+    "ultracode",
+    "dynamic-workflows"
+  ],
+  "license": "MIT"
+}
