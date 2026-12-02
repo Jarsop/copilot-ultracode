@@ -1,7 +1,7 @@
 {
   "name": "copilot-ultracode",
-  "version": "1.0.0",
-  "description": "Port of Claude Code's Ultracode mode for GitHub Copilot CLI and Desktop",
+  "version": "2.0.0",
+  "description": "Native port of Claude Code's Ultracode mode for GitHub Copilot CLI and Desktop (1.0.115-7+): Dynamic Workflows orchestration, strict ultracode: trigger, opt-in project workflow trust, deep-research workflow, and Desktop Canvas dashboard",
   "type": "module",
   "private": true,
   "engines": {
@@ -17,6 +17,7 @@
     "copilot-cli",
     "copilot-desktop",
     "copilot-plugin",
+    "copilot-canvas",
     "ultracode",
     "dynamic-workflows"
   ],

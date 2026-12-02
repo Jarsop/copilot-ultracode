@@ -1,4 +1,79 @@
-const ULTRACODE_WORD_RE = /(?<![A-Za-z0-9_/-])ultracode(?![A-Za-z0-9_/-])/i;
+const ULTRACODE_PREFIX_RE = /^ultracode:\s+\S/i;
+
+const XML_ENVELOPE_TOKEN_RE =
+  /<(\/?)(canvas-context|cross_session_message|system_reminder|current_datetime|app_user_message_source_json)(?=[\s/>])(?:\s(?:[^>"'/]|\/(?!>)|"[^"]*"|'[^']*')*)?(\/?)>/gi;
+
+/**
+ * Strip host/runtime-injected XML envelopes (case-insensitive, multiline,
+ * with optional attributes, self-closing, or nested tags) before inspecting
+ * human-authored prompt text.
+ */
+export function stripXmlEnvelopes(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return "";
+  }
+
+  const stack = [];
+  const ranges = [];
+  XML_ENVELOPE_TOKEN_RE.lastIndex = 0;
+
+  let match;
+  while ((match = XML_ENVELOPE_TOKEN_RE.exec(text)) !== null) {
+    const isClose = match[1] === "/";
+    const tag = match[2].toLowerCase();
+    const isSelfClosing = match[3] === "/";
+    const start = match.index;
+    const end = start + match[0].length;
+
+    if (!isClose && isSelfClosing) {
+      ranges.push([start, end]);
+      continue;
+    }
+
+    if (!isClose) {
+      stack.push({ tag, start });
+      continue;
+    }
+
+    // Match the innermost open envelope tag of the same name.
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (stack[i].tag === tag) {
+        ranges.push([stack[i].start, end]);
+        stack.length = i;
+        break;
+      }
+    }
+  }
+
+  if (ranges.length === 0) {
+    return text;
+  }
+
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const range of ranges) {
+    if (merged.length === 0 || range[0] > merged[merged.length - 1][1]) {
+      merged.push([range[0], range[1]]);
+    } else if (range[1] > merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = range[1];
+    }
+  }
+
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) {
+      out += text.slice(cursor, start);
+    }
+    out += "\n";
+    cursor = end;
+  }
+  if (cursor < text.length) {
+    out += text.slice(cursor);
+  }
+
+  return out;
+}
 
 /**
  * Strip fenced code blocks (``` and ~~~) line by line so code examples
@@ -96,31 +171,38 @@ function stripInlineCodeSpans(text) {
 }
 
 /**
- * Normalize a user prompt by detecting slash commands and removing fenced
- * code blocks and inline code spans.
+ * Normalize a user prompt by stripping host XML envelopes, fenced code blocks,
+ * and inline code spans, and detecting slash commands.
  */
 export function stripCodeAndCommands(prompt) {
   if (typeof prompt !== "string" || prompt.length === 0) {
     return { isSlashCommand: false, stripped: "" };
   }
 
-  if (prompt.trimStart().startsWith("/")) {
+  const withoutEnvelopes = stripXmlEnvelopes(prompt);
+  if (withoutEnvelopes.trimStart().startsWith("/")) {
     return { isSlashCommand: true, stripped: "" };
   }
 
-  const withoutFences = stripFencedCodeBlocks(prompt);
+  const withoutFences = stripFencedCodeBlocks(withoutEnvelopes);
   const stripped = stripInlineCodeSpans(withoutFences);
+
+  if (stripped.trimStart().startsWith("/")) {
+    return { isSlashCommand: true, stripped: "" };
+  }
+
   return { isSlashCommand: false, stripped };
 }
 
 /**
- * Returns true if the prompt contains the standalone word `ultracode`
- * (case-insensitive) outside slash commands, fenced code blocks, and inline code.
+ * Returns true if the human-authored prompt starts with the explicit
+ * `ultracode: <task>` prefix (case-insensitive) after stripping host XML
+ * envelopes, fenced code blocks, and inline code spans.
  */
 export function hasUltracodeKeyword(prompt) {
   const { isSlashCommand, stripped } = stripCodeAndCommands(prompt);
   if (isSlashCommand || stripped.length === 0) {
     return false;
   }
-  return ULTRACODE_WORD_RE.test(stripped);
+  return ULTRACODE_PREFIX_RE.test(stripped.trimStart());
 }

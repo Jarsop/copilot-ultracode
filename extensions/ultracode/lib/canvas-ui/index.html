@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ultracode</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="header-left">
+        <h1 class="title">Ultracode</h1>
+        <span id="model-badge" class="meta-chip" title="Active session model">model: …</span>
+        <span id="runtime-badge" class="meta-chip meta-chip-warn" hidden>fallback</span>
+      </div>
+      <div class="header-right">
+        <div id="mode-control" class="segmented" role="group" aria-label="Ultracode mode">
+          <button type="button" class="seg-btn" data-mode="off" aria-pressed="true">OFF</button>
+          <button type="button" class="seg-btn" data-mode="on" aria-pressed="false">ON</button>
+          <button type="button" class="seg-btn" data-mode="xhigh" aria-pressed="false">ON · xhigh</button>
+        </div>
+        <button type="button" id="btn-refresh" class="btn btn-ghost" title="Refresh dashboard">Refresh</button>
+      </div>
+    </header>
+
+    <div id="toast-bar" class="toast" role="alert" hidden>
+      <span id="toast-message" class="toast-message"></span>
+      <button type="button" id="toast-dismiss" class="btn-link" aria-label="Dismiss notification">Dismiss</button>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Ultracode views">
+      <button type="button" role="tab" id="tab-runs" class="tab-btn" data-view="runs" aria-selected="false" aria-controls="panel-runs">
+        <span>Runs</span>
+        <span id="count-runs" class="tab-count">0</span>
+      </button>
+      <button type="button" role="tab" id="tab-workflows" class="tab-btn" data-view="workflows" aria-selected="true" aria-controls="panel-workflows">
+        <span>Workflows</span>
+        <span id="count-workflows" class="tab-count">0</span>
+      </button>
+      <button type="button" role="tab" id="tab-journal" class="tab-btn" data-view="journal" aria-selected="false" aria-controls="panel-journal">
+        <span>Journal</span>
+        <span id="count-journal" class="tab-count">0</span>
+      </button>
+    </nav>
+
+    <main class="content">
+      <section id="panel-runs" class="tab-panel" role="tabpanel" aria-labelledby="tab-runs" hidden>
+        <div id="runs-list" class="list"></div>
+        <div id="run-detail-section" class="detail-section" hidden></div>
+      </section>
+
+      <section id="panel-workflows" class="tab-panel" role="tabpanel" aria-labelledby="tab-workflows">
+        <div id="trust-banner-slot"></div>
+        <div id="warnings-slot"></div>
+        <div id="workflows-container" class="groups"></div>
+      </section>
+
+      <section id="panel-journal" class="tab-panel" role="tabpanel" aria-labelledby="tab-journal" hidden>
+        <div id="journal-latest-slot"></div>
+        <div id="journal-meta-slot"></div>
+        <div id="journal-history-slot"></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

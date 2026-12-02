@@ -1,13 +1,128 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { access, readdir } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import * as bundledModule from "../extensions/ultracode/lib/bundled-workflows.mjs";
 import {
-  auditAndVerifyDefinition,
   BUNDLED_WORKFLOW_DEFINITIONS,
+  createBundledWorkflowHandles,
   deepResearchDefinition,
-  fixUntilGreenDefinition,
-  parallelReviewDefinition,
 } from "../extensions/ultracode/lib/bundled-workflows.mjs";
+import { buildUltracodeContext } from "../extensions/ultracode/lib/prompt-guidance.mjs";
 import { validateWorkflowDefinition } from "../extensions/ultracode/lib/saved-workflows.mjs";
+
+const NATIVE_SCHEMA_KEYWORDS = new Set([
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "description",
+  "title",
+]);
+
+const NATIVE_SCHEMA_TYPES = new Set([
+  "object",
+  "array",
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "null",
+]);
+
+function assertNativeStructuredOutputSchema(schema, at = "schema", isRoot = true) {
+  assert.ok(
+    schema && typeof schema === "object" && !Array.isArray(schema),
+    `${at} must be a JSON object schema`
+  );
+  if (isRoot) {
+    assert.equal(schema.type, "object", `${at} root must have type "object"`);
+  }
+  assert.ok(
+    typeof schema.type === "string" && NATIVE_SCHEMA_TYPES.has(schema.type),
+    `${at}.type must be a simple native type`
+  );
+  for (const key of Object.keys(schema)) {
+    assert.ok(
+      NATIVE_SCHEMA_KEYWORDS.has(key),
+      `${at}.${key} is outside the native structured-output schema subset`
+    );
+  }
+  if (schema.type === "object") {
+    assert.equal(
+      schema.additionalProperties,
+      false,
+      `${at} must declare additionalProperties: false`
+    );
+    assert.ok(
+      schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties),
+      `${at}.properties must be a non-empty object`
+    );
+    const propKeys = Object.keys(schema.properties);
+    assert.ok(propKeys.length > 0, `${at}.properties must not be empty`);
+    assert.ok(Array.isArray(schema.required), `${at}.required must be an array`);
+    const requiredSet = new Set(schema.required);
+    assert.equal(
+      requiredSet.size,
+      propKeys.length,
+      `${at}.required must list every property key (${propKeys.join(", ")})`
+    );
+    for (const key of propKeys) {
+      assert.ok(requiredSet.has(key), `${at}.required is missing property "${key}"`);
+      assertNativeStructuredOutputSchema(schema.properties[key], `${at}.properties.${key}`, false);
+    }
+  } else if (schema.type === "array") {
+    assertNativeStructuredOutputSchema(schema.items, `${at}.items`, false);
+  }
+}
+
+async function resolveMountedCopilotSdk() {
+  let entries = [];
+  try {
+    entries = await readdir("/tmp");
+  } catch {
+    return null;
+  }
+  const foundPaths = [];
+  for (const entry of entries) {
+    if (!entry.startsWith(".mount_GitHub")) continue;
+    const candidate = path.join(
+      "/tmp",
+      entry,
+      "usr",
+      "lib",
+      "GitHub Copilot",
+      "copilot-sdk",
+      "extension.js"
+    );
+    try {
+      await access(candidate);
+      foundPaths.push(candidate);
+    } catch {
+      // Try next mount
+    }
+  }
+  for (const candidate of foundPaths) {
+    const mod = await import(pathToFileURL(candidate).href);
+    const defineWorkflow =
+      typeof mod.defineWorkflow === "function"
+        ? mod.defineWorkflow
+        : typeof mod.default?.defineWorkflow === "function"
+          ? mod.default.defineWorkflow
+          : null;
+    if (defineWorkflow) {
+      return { sdkPath: candidate, defineWorkflow };
+    }
+  }
+  if (foundPaths.length > 0) {
+    const mod = await import(pathToFileURL(foundPaths[0]).href);
+    return { sdkPath: foundPaths[0], defineWorkflow: null, exportKeys: Object.keys(mod) };
+  }
+  return null;
+}
 
 function createMockWorkflowContext(def, args, agentResponder) {
   const declaredPhases = new Set(def.meta.phases.map((p) => p.title));
@@ -95,16 +210,20 @@ function createMockWorkflowContext(def, args, agentResponder) {
   };
 }
 
-test("all bundled workflow definitions pass strict validation and omit guessed meta.limits", () => {
-  assert.equal(BUNDLED_WORKFLOW_DEFINITIONS.length, 4);
-  for (const def of BUNDLED_WORKFLOW_DEFINITIONS) {
-    const check = validateWorkflowDefinition(def);
-    assert.equal(check.valid, true, `${def.meta.name}: ${check.error}`);
-    assert.equal(def.meta.limits, undefined, `${def.meta.name} must not declare guessed meta.limits`);
-  }
+test("only deep-research is bundled, passes validation, and omits guessed meta.limits", () => {
+  assert.equal(BUNDLED_WORKFLOW_DEFINITIONS.length, 1);
+  assert.equal(BUNDLED_WORKFLOW_DEFINITIONS[0], deepResearchDefinition);
+  assert.equal(deepResearchDefinition.meta.name, "deep-research");
+  assert.equal("auditAndVerifyDefinition" in bundledModule, false);
+  assert.equal("parallelReviewDefinition" in bundledModule, false);
+  assert.equal("fixUntilGreenDefinition" in bundledModule, false);
+
+  const check = validateWorkflowDefinition(deepResearchDefinition);
+  assert.equal(check.valid, true, check.error);
+  assert.equal(deepResearchDefinition.meta.limits, undefined);
 });
 
-test("deep-research separates verified, unverified, and refuted claims and handles null agents", async () => {
+test("deep-research separates verified/unverified/refuted claims, handles null agents, and uses native structured output schemas", async () => {
   const { ctx, phaseHistory, agentCalls } = createMockWorkflowContext(
     deepResearchDefinition,
     { question: "How does Copilot Dynamic Workflows handle memoization?", maxAngles: 2 },
@@ -118,11 +237,12 @@ test("deep-research separates verified, unverified, and refuted claims and handl
           claims: [
             { claim: "Identical agent calls memoize", evidence: "docs/workflows.md", sources: ["docs/workflows.md"] },
             { claim: "Hidden unverified detail", evidence: "unclear", sources: [] },
+            { claim: "Calls never cache", evidence: "rumor", sources: [] },
           ],
         };
       }
       if (label === "research:1") {
-        return null; // Simulate failed subagent
+        return null;
       }
       if (label === "verify:0") {
         return {
@@ -130,6 +250,7 @@ test("deep-research separates verified, unverified, and refuted claims and handl
           verdicts: [
             { claim: "Identical agent calls memoize", status: "verified", rationale: "Confirmed", sources: ["docs/workflows.md"] },
             { claim: "Hidden unverified detail", status: "unverified", rationale: "No source", sources: [] },
+            { claim: "Calls never cache", status: "refuted", rationale: "Contradicted by docs", sources: ["docs/workflows.md"] },
           ],
         };
       }
@@ -146,142 +267,61 @@ test("deep-research separates verified, unverified, and refuted claims and handl
   assert.equal(result.verifiedAnglesCount, 1);
   assert.equal(result.verifiedClaims.length, 1);
   assert.equal(result.unverifiedClaims.length, 1);
-  assert.equal(result.refutedClaims.length, 0);
+  assert.equal(result.refutedClaims.length, 1);
   assert.match(result.report, /Cited Report/);
 
-  // Every agent call must have a distinct label
   const labels = agentCalls.map((c) => c.options.label);
   assert.equal(new Set(labels).size, labels.length);
+
+  const schemaCalls = agentCalls.filter((c) => c.options.schema !== undefined);
+  assert.ok(schemaCalls.length >= 3, "Expected decompose, research, and verify schema calls");
+  for (const call of schemaCalls) {
+    assertNativeStructuredOutputSchema(call.options.schema, `schema(${call.options.label})`);
+  }
 });
 
-test("audit-and-verify pipelines audit -> adversarial verify, deduplicates, and ranks by severity", async () => {
-  const { ctx, phaseHistory } = createMockWorkflowContext(
-    auditAndVerifyDefinition,
-    { files: ["src/a.mjs", "src/b.mjs"] },
-    async (_prompt, { label }) => {
-      if (label.startsWith("audit:0:")) {
-        return {
-          file: "src/a.mjs",
-          findings: [
-            { severity: "low", title: "Minor leak", location: "L10", evidence: "x", impact: "low" },
-            { severity: "critical", title: "SQL injection", location: "L42", evidence: "y", impact: "rce" },
-          ],
-        };
-      }
-      if (label.startsWith("audit:1:")) {
-        return { file: "src/b.mjs", findings: [] };
-      }
-      if (label.startsWith("verify:0:")) {
-        return {
-          file: "src/a.mjs",
-          confirmed: [
-            { severity: "low", title: "Minor leak", location: "L10", evidence: "x", impact: "low", verification: "ok" },
-            { severity: "critical", title: "SQL injection", location: "L42", evidence: "y", impact: "rce", verification: "confirmed" },
-            { severity: "critical", title: "SQL injection", location: "L42", evidence: "y", impact: "rce", verification: "dup" },
-          ],
-          rejected: [{ title: "False alarm", reason: "Guarded upstream" }],
-        };
-      }
-      throw new Error(`Unexpected label: ${label}`);
-    }
-  );
+test("buildUltracodeContext emits concise guidance (<20 lines) with workflow listings and optional xhigh", () => {
+  const ctx = buildUltracodeContext({
+    reason: "keyword",
+    state: { reasoningEffortRequested: "xhigh" },
+    bundledWorkflowNames: ["deep-research"],
+    savedWorkflowNames: ["custom-scan"],
+    dynamicWorkflowsAvailable: true,
+  });
+  const lines = ctx.split("\n");
+  assert.ok(lines.length < 20, `Expected <20 lines, got ${lines.length}`);
+  assert.match(ctx, /one-shot `ultracode` keyword trigger/);
+  assert.match(ctx, /deep-research/);
+  assert.match(ctx, /custom-scan/);
+  assert.match(ctx, /dynamic_workflows_manage\(\{ operation: "guide" \}\)/);
+  assert.match(ctx, /ultracode_save_workflow/);
+  assert.match(ctx, /`xhigh`/);
 
-  const result = await auditAndVerifyDefinition.run(ctx);
-  assert.deepEqual(phaseHistory, ["Discover", "Audit & Verify", "Rank & Report"]);
-  assert.equal(result.confirmedCount, 2);
-  assert.equal(result.rejectedCount, 1);
-  assert.equal(result.findings[0].severity, "critical");
-  assert.equal(result.findings[1].severity, "low");
+  const fallback = buildUltracodeContext({
+    reason: "session",
+    state: {},
+    dynamicWorkflowsAvailable: false,
+  });
+  assert.match(fallback, /session-wide `\/ultracode` mode/);
+  assert.doesNotMatch(fallback, /`xhigh`/);
+  assert.match(fallback, /standard subagents/);
 });
 
-test("parallel-review handles null per-file results and merges findings", async () => {
-  const { ctx, phaseHistory } = createMockWorkflowContext(
-    parallelReviewDefinition,
-    { files: ["a.mjs", "b.mjs"] },
-    async (_prompt, { label }) => {
-      if (label === "review:0:a.mjs") {
-        return {
-          file: "a.mjs",
-          findings: [
-            { severity: "high", location: "L12", title: "Null deref", detail: "d", suggestion: "s" },
-          ],
-        };
-      }
-      if (label === "review:1:b.mjs") {
-        return null;
-      }
-      if (label === "merge:report") {
-        return "Merged review report";
-      }
-      throw new Error(`Unexpected label: ${label}`);
-    }
+test("bundled workflows validate cleanly against real Copilot SDK defineWorkflow when present", async (t) => {
+  const resolved = await resolveMountedCopilotSdk();
+  if (!resolved) {
+    t.skip("Local mounted Copilot SDK not present");
+    return;
+  }
+
+  assert.equal(
+    typeof resolved.defineWorkflow,
+    "function",
+    `Expected defineWorkflow function in ${resolved.sdkPath} (exports: ${(resolved.exportKeys || []).join(", ")})`
   );
 
-  const result = await parallelReviewDefinition.run(ctx);
-  assert.deepEqual(phaseHistory, ["Discover", "Review", "Merge"]);
-  assert.equal(result.reviewedFilesCount, 1);
-  assert.equal(result.failedFilesCount, 1);
-  assert.equal(result.findingsCount, 1);
-  assert.equal(result.report, "Merged review report");
-});
-
-test("fix-until-green stops when green and stops after 2 consecutive rounds of no progress", async () => {
-  // Case 1: Fixes and turns green on round 2
-  const greenRun = createMockWorkflowContext(
-    fixUntilGreenDefinition,
-    { command: "npm test", maxRounds: 5 },
-    async (_prompt, { label }) => {
-      if (label === "check:round-0") {
-        return { passed: false, failureCount: 3, signature: "fail-a,fail-b,fail-c", summary: "3 failed" };
-      }
-      if (label === "fix:round-1") {
-        return {
-          passed: false,
-          failureCount: 1,
-          signature: "fail-c",
-          madeChanges: true,
-          changesSummary: "fixed a and b",
-          summary: "1 failed",
-        };
-      }
-      if (label === "fix:round-2") {
-        return {
-          passed: true,
-          failureCount: 0,
-          signature: "",
-          madeChanges: true,
-          changesSummary: "fixed c",
-          summary: "all passed",
-        };
-      }
-      throw new Error(`Unexpected label: ${label}`);
-    }
-  );
-  const resGreen = await fixUntilGreenDefinition.run(greenRun.ctx);
-  assert.equal(resGreen.passed, true);
-  assert.equal(resGreen.rounds, 2);
-  assert.equal(resGreen.stopReason, "green");
-
-  // Case 2: 2 consecutive rounds with no progress stop early even with maxRounds=6
-  const stuckRun = createMockWorkflowContext(
-    fixUntilGreenDefinition,
-    { command: "npm test", maxRounds: 6 },
-    async (_prompt, { label }) => {
-      if (label === "check:round-0") {
-        return { passed: false, failureCount: 2, signature: "err-x", summary: "2 failed" };
-      }
-      return {
-        passed: false,
-        failureCount: 2,
-        signature: "err-x",
-        madeChanges: false,
-        changesSummary: "no change",
-        summary: "still 2 failed",
-      };
-    }
-  );
-  const resStuck = await fixUntilGreenDefinition.run(stuckRun.ctx);
-  assert.equal(resStuck.passed, false);
-  assert.equal(resStuck.rounds, 2);
-  assert.equal(resStuck.stopReason, "no_progress");
+  const handles = createBundledWorkflowHandles(resolved.defineWorkflow);
+  assert.equal(handles.length, 1);
+  assert.equal(handles[0].meta.name, "deep-research");
+  assert.equal(handles[0].meta.phases.length, 3);
 });

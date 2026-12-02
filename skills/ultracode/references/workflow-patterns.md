@@ -1,6 +1,6 @@
 # Copilot Ultracode — Dynamic Workflow Patterns
 
-Concrete, copy-ready patterns built for Copilot's Dynamic Workflows API (`defineWorkflow`, `ctx.agent`, `ctx.pipeline`, `ctx.parallel`, `ctx.step`, `ctx.pause`).
+Concrete, copy-ready patterns for Copilot's Dynamic Workflows API (SDK `1.0.115-7+`). Every `options.schema` below uses an object root, `additionalProperties: false` on every object, and all properties listed in `required` to enable provider-native structured output on supported routes.
 
 ---
 
@@ -31,12 +31,14 @@ export const run = async (ctx) => {
 
   const candidateSchema = {
     type: "object",
+    additionalProperties: false,
     required: ["findings"],
     properties: {
       findings: {
         type: "array",
         items: {
           type: "object",
+          additionalProperties: false,
           required: ["severity", "title", "location", "evidence"],
           properties: {
             severity: { type: "string", enum: ["critical", "high", "medium", "low"] },
@@ -85,9 +87,32 @@ export default { meta, run };
 
 ## 2. Parallel Fan-Out / Fan-In (True Barrier)
 
-Use `ctx.parallel` only when the next phase genuinely needs every result at once (global merge, ranking, or cross-comparison).
+Use `ctx.parallel` when the next phase needs every result at once (global merge, ranking, or cross-comparison).
 
 ```js
+const reviewSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["file", "findings"],
+  properties: {
+    file: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["severity", "location", "title", "detail"],
+        properties: {
+          severity: { type: "string", enum: ["critical", "high", "medium", "low"] },
+          location: { type: "string" },
+          title: { type: "string" },
+          detail: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
 ctx.phase("Review");
 const reviews = await ctx.parallel(
   files.map((file, i) => () =>
@@ -110,17 +135,19 @@ const report = await ctx.agent(
 
 ## 3. Adversarial Research Verification (`verified` / `unverified` / `refuted`)
 
-Never collapse missing evidence into refutation:
+Keep missing evidence separate from refutation:
 
 ```js
 const verdictSchema = {
   type: "object",
+  additionalProperties: false,
   required: ["verdicts"],
   properties: {
     verdicts: {
       type: "array",
       items: {
         type: "object",
+        additionalProperties: false,
         required: ["claim", "status", "rationale", "sources"],
         properties: {
           claim: { type: "string" },
@@ -134,18 +161,31 @@ const verdictSchema = {
 };
 ```
 
-Verification prompt rule:
+Verification rules:
 - `"verified"`: confirmed by primary source or direct tool evidence.
-- `"unverified"`: evidence missing, ambiguous, or inaccessible — **never mark as `"refuted"`**.
+- `"unverified"`: evidence missing, ambiguous, or inaccessible.
 - `"refuted"`: direct contradicting primary evidence found.
 
 ---
 
-## 4. Iterative Fix Loop with 2-Round Stagnation Guard
+## 4. Iterative Convergence Loop with 2-Round Stagnation Guard
 
-Always include a stagnation exit so an unfixable failure does not burn credits across endless identical retries:
+Include a stagnation exit so an unfixable failure stops after 2 consecutive no-progress rounds:
 
 ```js
+const fixRoundSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["passed", "failureCount", "signature", "madeChanges", "summary"],
+  properties: {
+    passed: { type: "boolean" },
+    failureCount: { type: "integer" },
+    signature: { type: "string" },
+    madeChanges: { type: "boolean" },
+    summary: { type: "string" },
+  },
+};
+
 let noProgressStreak = 0;
 let prevFailures = baseline.failureCount;
 let prevSignature = baseline.signature;
@@ -190,7 +230,7 @@ const plan = await ctx.step("build-plan-v1", async () => {
   return { files: ["src/a.mjs", "src/b.mjs"] };
 });
 
-// Top-level only — never call ctx.pause() inside parallel() or pipeline().
+// Top-level only — call ctx.pause() outside parallel() and pipeline().
 await ctx.pause("approve-before-applying");
 
 // On resume, build-plan-v1 replays from the journal and execution continues here.
@@ -201,7 +241,7 @@ ctx.phase("Apply");
 
 ## 6. Saved Workflow Module Template
 
-Save in `~/.copilot/workflows/<name>.mjs` (personal) or `<repo>/.copilot/workflows/<name>.mjs` (project — overrides personal). The filename stem MUST match `meta.name`.
+Save in `~/.copilot/workflows/<name>.mjs` (personal, auto-loaded) or `<repo>/.copilot/workflows/<name>.mjs` (project — opt-in via `/workflows trust`, overrides personal). Match the filename stem to `meta.name`.
 
 ```js
 // ~/.copilot/workflows/release-check.mjs
@@ -241,4 +281,4 @@ export const run = async (ctx) => {
 export default { meta, run };
 ```
 
-After saving, reload extensions (`extensions_reload`) or restart Copilot CLI / Desktop to invoke via `/release-check 1.2.0`, `/workflows run release-check {"version":"1.2.0"}`, or `run_dynamic_workflow({ name: "release-check", args: { version: "1.2.0" } })`.
+After saving (and running `/workflows trust` for project scope), reload extensions (`extensions_reload`) or restart Copilot CLI / Desktop to invoke via `/release-check 1.2.0`, `/workflows run release-check {"version":"1.2.0"}`, or `run_dynamic_workflow({ name: "release-check", args: { version: "1.2.0" } })`.

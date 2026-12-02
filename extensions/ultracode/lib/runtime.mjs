@@ -1,20 +1,17 @@
 import { BUNDLED_WORKFLOW_DEFINITIONS } from "./bundled-workflows.mjs";
 import { createUltracodeCanvasController } from "./canvas.mjs";
 import { createUltracodeCommands } from "./commands.mjs";
-import { hasUltracodeKeyword } from "./keyword-trigger.mjs";
+import { createUltracodeController } from "./controller.mjs";
+import { hasUltracodeKeyword, stripCodeAndCommands } from "./keyword-trigger.mjs";
 import { buildUltracodeContext } from "./prompt-guidance.mjs";
 import { discoverSavedWorkflows } from "./saved-workflows.mjs";
 import { createUltracodeState } from "./state.mjs";
 import { createUltracodeTools } from "./tools.mjs";
 
 /**
- * Assemble and start the Ultracode extension runtime against a Copilot SDK
- * surface (`joinSession`, optional `defineWorkflow`, optional `createCanvas`).
- *
- * Uses legacy top-level `joinSession({ tools, commands, hooks, workflows })`
- * keys which Copilot SDK 1.0.115-7 automatically migrates while preserving
- * compatibility with older CLIs (such as 1.0.109), and conditionally attaches
- * `canvases` when `sdk.createCanvas` is available.
+ * Assemble and start the Ultracode extension runtime against Copilot SDK 1.0.115-7+
+ * using the modern `joinSession({ tools: { definitions }, interaction: { commands },
+ * hooks: { handlers }, canvases: { definitions }, workflows })` shape.
  */
 export async function startUltracodeExtension({
   sdk,
@@ -22,6 +19,7 @@ export async function startUltracodeExtension({
   personalDir,
   projectDirs,
   projectDir,
+  trustFilePath,
 } = {}) {
   if (!sdk || typeof sdk.joinSession !== "function") {
     throw new Error("startUltracodeExtension requires an sdk object with joinSession()");
@@ -31,7 +29,12 @@ export async function startUltracodeExtension({
   const dynamicWorkflowsAvailable = defineWorkflowFn !== null;
 
   const state = createUltracodeState();
-  const savedDiscovery = await discoverSavedWorkflows({ cwd, personalDir, projectDirs });
+  const savedDiscovery = await discoverSavedWorkflows({
+    cwd,
+    personalDir,
+    projectDirs,
+    trustFilePath,
+  });
 
   // Build unified workflow registry: bundled first, then saved workflows (saved overrides bundled by name).
   const workflowRegistry = new Map();
@@ -74,14 +77,42 @@ export async function startUltracodeExtension({
     }
   }
 
+  const discoveryState = {
+    personalDir: savedDiscovery.personalDir,
+    projectDirs: savedDiscovery.projectDirs,
+    projectKey: savedDiscovery.projectKey,
+    projectTrusted: savedDiscovery.projectTrusted,
+    untrustedProjectWorkflows: [...savedDiscovery.untrustedProjectWorkflows],
+    overridden: [...savedDiscovery.overridden],
+    warnings: registrationWarnings,
+  };
+
   let sessionRef = null;
+  let canvasController = null;
   let unsubscribeRunUpdates = null;
   const getSession = () => sessionRef;
 
-  const canvasController = createUltracodeCanvasController({
+  const controller = createUltracodeController({
+    getSession,
+    state,
+    workflowRegistry,
+    dynamicWorkflowsAvailable,
+    discoveryState,
+    cwd,
+    personalDir,
+    projectDirs,
+    projectDir,
+    trustFilePath,
+    onStateChanged: () => {
+      canvasController?.broadcastUpdate?.();
+    },
+  });
+
+  canvasController = createUltracodeCanvasController({
     sdk,
     getSession,
     state,
+    controller,
     workflowRegistry,
     dynamicWorkflowsAvailable,
   });
@@ -89,37 +120,37 @@ export async function startUltracodeExtension({
   const commands = createUltracodeCommands({
     getSession,
     state,
+    controller,
     workflowRegistry,
     dynamicWorkflowsAvailable,
-    savedDiscovery: { ...savedDiscovery, warnings: registrationWarnings },
-    onOutput: async ({ view, runId, message }) => {
-      await canvasController.openPanel({ view, runId, message });
-    },
-  });
-
-  const tools = createUltracodeTools({
-    getSession,
-    state,
-    workflowRegistry,
-    dynamicWorkflowsAvailable,
+    savedDiscovery: discoveryState,
     cwd,
     personalDir,
     projectDirs,
     projectDir,
+    trustFilePath,
+    onOutput: async ({ view, runId, message, focus }) => {
+      await canvasController.openPanel({ view, runId, message, focus });
+    },
   });
 
-  const bundledWorkflowNames = Array.from(workflowRegistry.values())
-    .filter((w) => w.scope === "bundled")
-    .map((w) => w.name);
-
-  const savedWorkflowNames = Array.from(workflowRegistry.values())
-    .filter((w) => w.scope !== "bundled")
-    .map((w) => w.name);
+  const tools = createUltracodeTools({
+    controller,
+    state,
+    cwd,
+    personalDir,
+    projectDir,
+    trustFilePath,
+    onStateChanged: () => {
+      canvasController.broadcastUpdate();
+    },
+  });
 
   const hooks = {
     onUserPromptSubmitted: async (input) => {
       const prompt = typeof input?.prompt === "string" ? input.prompt : "";
-      if (prompt.trimStart().startsWith("/")) {
+      const { isSlashCommand } = stripCodeAndCommands(prompt);
+      if (isSlashCommand) {
         return undefined;
       }
 
@@ -140,6 +171,14 @@ export async function startUltracodeExtension({
           .catch(() => {});
       }
 
+      const bundledWorkflowNames = Array.from(workflowRegistry.values())
+        .filter((w) => w.scope === "bundled")
+        .map((w) => w.name);
+
+      const savedWorkflowNames = Array.from(workflowRegistry.values())
+        .filter((w) => w.scope !== "bundled")
+        .map((w) => w.name);
+
       return {
         additionalContext: buildUltracodeContext({
           reason,
@@ -159,14 +198,15 @@ export async function startUltracodeExtension({
         }
         unsubscribeRunUpdates = null;
       }
+      await state.flush().catch(() => {});
       await canvasController.closeAll().catch(() => {});
     },
   };
 
   const joinConfig = {
-    tools,
-    commands,
-    hooks,
+    tools: { definitions: tools },
+    interaction: { commands },
+    hooks: { handlers: hooks },
   };
 
   if (dynamicWorkflowsAvailable && workflowHandles.length > 0) {
@@ -180,6 +220,8 @@ export async function startUltracodeExtension({
   }
 
   sessionRef = await sdk.joinSession(joinConfig);
+
+  await state.attachWorkspace(sessionRef?.workspacePath);
 
   if (typeof sessionRef?.on === "function") {
     const unsub = sessionRef.on("workflow.run_updated", () => {
@@ -202,15 +244,31 @@ export async function startUltracodeExtension({
       .catch(() => {});
   }
 
+  if (
+    !discoveryState.projectTrusted &&
+    discoveryState.untrustedProjectWorkflows.length > 0 &&
+    typeof sessionRef?.log === "function"
+  ) {
+    const fileList = discoveryState.untrustedProjectWorkflows.map((f) => f.fileName).join(", ");
+    sessionRef
+      .log(
+        `Detected ${discoveryState.untrustedProjectWorkflows.length} untrusted project workflow(s) (${fileList}). Run /workflows trust and reload extensions to enable them.`,
+        { level: "info", ephemeral: true }
+      )
+      .catch(() => {});
+  }
+
   return {
     session: sessionRef,
     state,
+    controller,
     workflowRegistry,
     workflowHandles,
     canvasController,
     commands,
     tools,
     hooks,
+    discoveryState,
     warnings: registrationWarnings,
     dynamicWorkflowsAvailable,
   };

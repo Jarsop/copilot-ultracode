@@ -1,45 +1,15 @@
 #!/usr/bin/env node
-import { cp, lstat, mkdir, rm, stat } from "node:fs/promises";
-import os from "node:os";
+import { cp, lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs, parseCliArgs, resolveDefaultTargetDir } from "./cli-args.mjs";
+
+export { parseArgs, parseCliArgs };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "..");
 
-/**
- * Parse CLI flags: --target <dir> and --dry-run.
- */
-export function parseArgs(argv) {
-  let targetDir = process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot");
-  let dryRun = false;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--target") {
-      const next = argv[i + 1];
-      if (!next) {
-        throw new Error("--target requires a directory path");
-      }
-      targetDir = path.resolve(next);
-      i += 1;
-    } else if (arg.startsWith("--target=")) {
-      const value = arg.slice("--target=".length);
-      if (!value) {
-        throw new Error("--target requires a directory path");
-      }
-      targetDir = path.resolve(value);
-    } else if (arg === "--dry-run") {
-      dryRun = true;
-    } else if (arg === "-h" || arg === "--help") {
-      return { help: true, targetDir, dryRun };
-    } else {
-      throw new Error(`Unknown option: ${arg}`);
-    }
-  }
-
-  return { help: false, targetDir, dryRun };
-}
+const TRUST_FILE_NAME = "trusted-projects.json";
 
 async function assertNotSymlinkIfExists(targetPath) {
   try {
@@ -47,12 +17,24 @@ async function assertNotSymlinkIfExists(targetPath) {
     if (info.isSymbolicLink()) {
       throw new Error(`Refusing to write through symlink: ${targetPath}`);
     }
+    return info;
   } catch (err) {
     if (err && err.code === "ENOENT") {
-      return;
+      return null;
     }
     throw err;
   }
+}
+
+async function readPreservedTrustFile(trustFilePath) {
+  const info = await assertNotSymlinkIfExists(trustFilePath);
+  if (!info) {
+    return null;
+  }
+  if (!info.isFile()) {
+    throw new Error(`Refusing to preserve non-file trust registry: ${trustFilePath}`);
+  }
+  return readFile(trustFilePath);
 }
 
 async function copyDirectoryClean(src, dest, dryRun) {
@@ -69,18 +51,20 @@ async function copyDirectoryClean(src, dest, dryRun) {
 }
 
 /**
- * Install copilot-ultracode extension and skill into a Copilot config directory.
+ * Install copilot-ultracode extension (including lib/canvas-ui/) and skill into a Copilot config directory.
  * Uses recursive copy (never symlinks) so Protected Mode no-follow rules never block loading.
+ * Preserves an existing trusted-projects.json across upgrades/reinstalls.
  */
 export async function installLocal({
   repoRoot = REPO_ROOT,
-  targetDir = process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot"),
+  targetDir = resolveDefaultTargetDir(),
   dryRun = false,
 } = {}) {
   const srcExt = path.join(repoRoot, "extensions", "ultracode");
   const srcSkill = path.join(repoRoot, "skills", "ultracode");
   const destExt = path.join(targetDir, "extensions", "ultracode");
   const destSkill = path.join(targetDir, "skills", "ultracode");
+  const trustFilePath = path.join(destExt, TRUST_FILE_NAME);
 
   // Validate source files before touching destination.
   await stat(path.join(srcExt, "extension.mjs"));
@@ -103,7 +87,30 @@ export async function installLocal({
   }
 
   await assertNotSymlinkIfExists(targetDir);
-  await copyDirectoryClean(srcExt, destExt, dryRun);
+  await assertNotSymlinkIfExists(path.dirname(destExt));
+  await assertNotSymlinkIfExists(destExt);
+
+  const preservedTrustData = await readPreservedTrustFile(trustFilePath);
+
+  try {
+    await copyDirectoryClean(srcExt, destExt, dryRun);
+    if (!dryRun && preservedTrustData !== null) {
+      await assertNotSymlinkIfExists(trustFilePath);
+      await writeFile(trustFilePath, preservedTrustData, { mode: 0o600 });
+    }
+  } catch (err) {
+    if (!dryRun && preservedTrustData !== null) {
+      try {
+        await mkdir(destExt, { recursive: true });
+        await assertNotSymlinkIfExists(trustFilePath);
+        await writeFile(trustFilePath, preservedTrustData, { mode: 0o600 });
+      } catch {
+        // Best-effort recovery of trusted-projects.json on failed copy.
+      }
+    }
+    throw err;
+  }
+
   await copyDirectoryClean(srcSkill, destSkill, dryRun);
 
   if (!dryRun) {
@@ -116,6 +123,7 @@ export async function installLocal({
     targetDir,
     installedExtensionDir: destExt,
     installedSkillDir: destSkill,
+    preservedTrustFile: preservedTrustData !== null ? trustFilePath : null,
   };
 }
 
@@ -124,16 +132,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
       process.stdout.write(
-        "Usage: node scripts/install.mjs [--target <copilot-dir>] [--dry-run]\n"
+        "Usage: node scripts/install.mjs [--target <copilot-dir> | --copilot-home <copilot-dir>] [--dry-run]\n"
       );
       process.exit(0);
     }
     const result = await installLocal(opts);
     const prefix = result.dryRun ? "[dry-run] Would install" : "Installed";
+    const trustNote = result.preservedTrustFile
+      ? `  - preserved: ${result.preservedTrustFile} (trusted projects registry kept)\n`
+      : "";
     process.stdout.write(
       `${prefix} copilot-ultracode into ${result.targetDir}:\n` +
         `  - extension: ${result.installedExtensionDir}\n` +
         `  - skill:     ${result.installedSkillDir}\n` +
+        trustNote +
         `Reload extensions or restart Copilot CLI / Desktop to activate.\n`
     );
   } catch (err) {
